@@ -1,0 +1,58 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../app/generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// Data model — see architecture.md for the diagram and plain-English explanation.
+
+model User {
+  id           Int      @id @default(autoincrement())
+  name         String
+  email        String   @unique
+  passwordHash String
+  budget       Float
+  createdAt    DateTime @default(now())
+  orders       Order[]
+}
+
+model Product {
+  id          Int         @id @default(autoincrement())
+  // External catalogue id (the source system's item id) — used so re-running the
+  // import updates existing rows instead of creating duplicates. Product names
+  // are NOT unique in the real catalogue (e.g. many colour/size variants share
+  // a name), so uniqueness lives here instead.
+  sourceId    String?     @unique
+  name        String
+  description String
+  price       Float
+  stock       Int
+  imageUrl    String
+  orderItems  OrderItem[]
+}
+
+model Order {
+  id        Int         @id @default(autoincrement())
+  createdAt DateTime    @default(now())
+  status    String      @default("placed")
+  userId    Int
+  user      User        @relation(fields: [userId], references: [id])
+  items     OrderItem[]
+}
+
+model OrderItem {
+  id        Int     @id @default(autoincrement())
+  quantity  Int
+  unitPrice Float
+  orderId   Int
+  order     Order   @relation(fields: [orderId], references: [id])
+  productId Int
+  product   Product @relation(fields: [productId], references: [id])
+}
