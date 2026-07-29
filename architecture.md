@@ -3,6 +3,91 @@
 This is the short list of "things" the app needs to remember, and how they
 connect. See REQUIREMENTS.md for the functional requirements this supports.
 
+> **Update:** these entities now live in an external system — the Cognitivo
+> Day 1 training API (`https://day1.training.cognitivo.com.au`, docs at
+> `/docs`) — not in a database this project runs itself. The diagram below
+> reflects the shapes that API actually returns (see its `/openapi.json` for
+> the authoritative version: `User`, `Product`, `OrderRecord`). An earlier,
+> fully local version of this model (with a `passwordHash`, `stock`, and a
+> proper `OrderItem` join table) is preserved further down for context and in
+> git history.
+
+```mermaid
+classDiagram
+    class User {
+        +string user_id
+        +string name
+        +decimal balance
+    }
+
+    class Product {
+        +string item_id
+        +string product_name
+        +decimal price
+        +string category
+        +decimal width
+        +decimal height
+        +decimal depth
+        +string[] colours
+    }
+
+    class Order {
+        +string order_id
+        +string user_id
+        +decimal total_amount
+        +datetime timestamp
+    }
+
+    class OrderLine {
+        +string product_id
+        +int quantity
+        +decimal unit_price
+    }
+
+    User "1" --> "many" Order : places
+    Order "1" --> "many" OrderLine : contains
+    Product "1" --> "many" OrderLine : referenced by
+```
+
+## Plain-English explanation
+
+- **User** — a buyer, identified by `user_id` (obtained via `/claim` with
+  their email — no password). `balance` is derived server-side by the
+  training API from its own ledger; it isn't a value we set or store.
+
+- **Product** — an item in the furniture catalogue: name, price, category,
+  dimensions, colours. There's no stock/inventory field at all in this
+  system — availability isn't checked, only balance is.
+
+- **Order** — one checkout, with a total and a timestamp.
+
+- **OrderLine** — one line within an order (a product + quantity + the unit
+  price at the time of purchase). Unlike the earlier local model, this isn't
+  a separate database table we manage — it's just the `items` array embedded
+  directly in the `Order` record the training API returns.
+
+How they connect: unchanged in spirit from the original design — one user
+places many orders, one order contains many lines, one product can appear in
+many order lines across many orders/users. The difference is *where* this
+lives: previously a local SQLite database via Prisma; now the training API's
+own store, reached over HTTP through `lib/trainingApi.js`.
+
+Why this still covers the budget rule: placing an order **is** the balance
+check now — `POST /orders` on the training API debits the balance atomically
+and rejects (HTTP 402) if the order costs more than what's left. Our app
+doesn't reimplement that arithmetic locally anymore; `app/api/orders/route.js`
+just calls it and reformats the resulting message for the UI.
+
+---
+
+## Superseded: the original fully-local model
+
+Kept for context — this was the actual, working data model earlier in the
+project (SQLite via Prisma, with the real MongoDB-sourced catalogue imported
+into it). It's no longer what runs, but the reasoning behind it (why split
+Order/OrderItem, why unit-price is snapshotted, etc.) still applies to the
+`OrderLine` shape above, just hosted elsewhere now.
+
 ```mermaid
 classDiagram
     class User {
@@ -40,51 +125,3 @@ classDiagram
     Order "1" --> "many" OrderItem : contains
     Product "1" --> "many" OrderItem : referenced by
 ```
-
-## Plain-English explanation
-
-There are four things the app remembers:
-
-- **User** — a buyer. Holds their login details (email + a scrambled/hashed
-  password, never the real password) and their **budget**: the total amount
-  they're allowed to spend.
-
-- **Product** — an item in the furniture catalogue: its name, description,
-  price, how many are in stock, and an image to show on the catalogue page.
-  `sourceId` records the id this product had in the *original* catalogue feed
-  it was imported from — it's how re-running an import updates existing
-  products instead of creating duplicates. It's marked unique instead of
-  `name`, because the real catalogue has many products that share a display
-  name (e.g. the same chair in several colours).
-
-- **Order** — a single "checkout" a user makes. It doesn't hold the products
-  directly — it just records *who* placed it, *when*, and its status (e.g.
-  placed). The actual contents live in OrderItem, below.
-
-- **OrderItem** — one line within an order: "3 of this product." It links
-  one Order to one Product and records the quantity, plus the **unitPrice at
-  the time of purchase** — so if a product's price changes later, old orders
-  still show what the buyer actually paid.
-
-How they connect:
-
-- **One User can place many Orders** (but each Order belongs to exactly one
-  User) — this is how the app knows whose budget to check and whose order
-  history to show.
-- **One Order can contain many OrderItems** — this is how a single order can
-  include several different products (e.g. a chair *and* a lamp).
-- **One Product can appear in many OrderItems** — the same product can be
-  bought by many different orders over time; the catalogue and stock count
-  aren't duplicated per order.
-
-Why split Order and OrderItem instead of one big table? An order is usually
-more than one product. Keeping "the order" and "the individual items in it"
-separate is the standard, simplest way to represent a shopping-cart-style
-purchase — it's also what makes the unit-price-snapshot and per-product
-reporting possible.
-
-Why this covers the budget rule: to check "would this order exceed the
-budget," the app sums `quantity × unitPrice` across a user's OrderItems (plus
-the new one being placed) and compares that to `User.budget`. That check is
-what `REQUIREMENTS.md` calls out as workflow/controller logic, and it's
-enforced when an Order is created, not just displayed in the UI.

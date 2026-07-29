@@ -1,11 +1,9 @@
 import Link from "next/link";
 import { getCurrentUser } from "@/lib/auth";
-import { getRemainingBudget } from "@/lib/budget";
 import LogoutButton from "@/components/LogoutButton";
 
 export default async function Nav() {
   const user = await getCurrentUser();
-  const remaining = user ? await getRemainingBudget(user) : null;
 
   return (
     <header className="border-b border-zinc-200 bg-white">
@@ -17,10 +15,13 @@ export default async function Nav() {
         {user ? (
           <div className="flex items-center gap-4 text-sm text-zinc-600">
             <span>
-              {user.name} · ${remaining.toFixed(2)} left of ${user.budget.toFixed(2)}
+              {user.name} · ${user.balance.toFixed(2)}
             </span>
             <Link href="/orders" className="font-medium text-zinc-900 hover:underline">
               My Orders
+            </Link>
+            <Link href="/chat" className="font-medium text-zinc-900 hover:underline">
+              Chat
             </Link>
             <LogoutButton />
           </div>

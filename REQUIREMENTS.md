@@ -13,12 +13,15 @@ role in this scope.)
 ## Functional requirements
 
 1. **User login**
-   A buyer can log in with an email and password. The app knows which buyer is
-   currently using it, so their budget and orders are theirs alone.
+   A buyer can log in with just their email (no password — see the
+   architecture note below). The app knows which buyer is currently using
+   it, so their balance and orders are theirs alone.
 
 2. **Product catalogue**
-   A buyer can browse a list of furniture products — each with a name, price,
-   and stock level — and see enough detail to decide what to order.
+   A buyer can browse a list of furniture products — each with a name,
+   price, category, and image — and see enough detail to decide what to
+   order. (No stock/inventory level — the source catalogue doesn't track
+   that.)
 
 3. **Place an order**
    A buyer can select one or more products, choose quantities, and submit an
@@ -35,7 +38,10 @@ role in this scope.)
 
 6. **Data persistence**
    Users, products, and orders survive closing and reopening the app —
-   nothing is lost between sessions or after a restart/redeploy.
+   nothing is lost between sessions or after a restart/redeploy. As of the
+   Cognitivo training-API integration, this persistence is provided by that
+   external service rather than a database this project runs — see the note
+   at the top of `architecture.md`.
 
 7. **Accessible via the internet**
    The running app is reachable by someone else, on another network, via a
@@ -44,8 +50,9 @@ role in this scope.)
 ## Non-functional / scope notes
 - Single-day build: prioritize simplicity and reliability over flexibility,
   scale, or extra features.
-- No third-party auth provider (e.g. Google sign-in) — a simple built-in
-  email/password login is sufficient and easier to reason about.
+- Login is email-only against the training API's own account system (its
+  `/claim` endpoint) — no separate password to manage, and no third-party
+  auth provider (e.g. Google sign-in) either.
 - No admin/staff interface, no payments, no shipping — out of scope for Day 1.
 
 ## Mapping to the hackathon rubric
@@ -55,7 +62,7 @@ role in this scope.)
 | Business domain-specific entity model | Customer/User, Product, Order (see architecture.md for the diagram) |
 | Web user interface | Login, catalogue, and orders pages |
 | User login | Requirement 1 |
-| Ability to save data in a database | Requirement 6 |
+| Ability to save data in a database | Requirement 6 — **note:** now the training API's database, not one this project runs (see architecture.md) |
 | Workflow and controller logic | Requirement 4 (budget enforcement) |
 | Generate some reports | Requirement 5 (order history / spend summary) |
 | Accessible via the internet | Requirement 7 |

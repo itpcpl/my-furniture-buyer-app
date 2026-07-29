@@ -1,23 +1,20 @@
 import { NextResponse } from "next/server";
-import { db } from "@/lib/db";
-import { getCurrentUser } from "@/lib/auth";
-
-// Thrown for problems the buyer should see as a message (not a server error).
-class OrderError extends Error {}
+import { getSession } from "@/lib/session";
+import { placeOrder, TrainingApiError } from "@/lib/trainingApi";
 
 export async function POST(request) {
-  const user = await getCurrentUser();
-  if (!user) {
+  const session = await getSession();
+  if (!session) {
     return NextResponse.json(
       { error: "Please log in to place an order." },
       { status: 401 }
     );
   }
 
-  const { productId, quantity } = await request.json();
+  const { itemId, quantity } = await request.json();
   const qty = Number(quantity);
 
-  if (!productId || !Number.isInteger(qty) || qty < 1) {
+  if (!itemId || !Number.isInteger(qty) || qty < 1) {
     return NextResponse.json(
       { error: "Enter a valid quantity." },
       { status: 400 }
@@ -25,71 +22,39 @@ export async function POST(request) {
   }
 
   try {
-    const order = await db.$transaction(async (tx) => {
-      const product = await tx.product.findUnique({
-        where: { id: Number(productId) },
-      });
-      if (!product) {
-        throw new OrderError("That product no longer exists.");
-      }
-
-      if (qty > product.stock) {
-        throw new OrderError(
-          product.stock === 0
-            ? "That item is out of stock."
-            : `Only ${product.stock} left in stock.`
-        );
-      }
-
-      // Re-check the budget against live data, inside the transaction, so two
-      // near-simultaneous orders can't both slip through past the limit.
-      const pastItems = await tx.orderItem.findMany({
-        where: { order: { userId: user.id } },
-        select: { quantity: true, unitPrice: true },
-      });
-      const spent = pastItems.reduce(
-        (sum, item) => sum + item.quantity * item.unitPrice,
-        0
-      );
-      const remaining = user.budget - spent;
-      const orderTotal = product.price * qty;
-
-      if (orderTotal > remaining) {
-        throw new OrderError(
-          `This order costs $${orderTotal.toFixed(2)}, but you only have ` +
-            `$${remaining.toFixed(2)} left in your budget.`
-        );
-      }
-
-      const createdOrder = await tx.order.create({
-        data: {
-          userId: user.id,
-          items: {
-            create: [
-              { productId: product.id, quantity: qty, unitPrice: product.price },
-            ],
-          },
-        },
-        include: { items: true },
-      });
-
-      await tx.product.update({
-        where: { id: product.id },
-        data: { stock: { decrement: qty } },
-      });
-
-      return createdOrder;
-    });
-
+    const order = await placeOrder(session.userId, session.apiKey, [
+      { item_id: itemId, quantity: qty },
+    ]);
     return NextResponse.json({ ok: true, order });
   } catch (err) {
-    if (err instanceof OrderError) {
-      return NextResponse.json({ error: err.message }, { status: 400 });
+    if (err instanceof TrainingApiError) {
+      return NextResponse.json(
+        { error: friendlyErrorMessage(err) },
+        { status: err.status }
+      );
     }
-    console.error(err);
-    return NextResponse.json(
-      { error: "Something went wrong placing your order." },
-      { status: 500 }
+    throw err;
+  }
+}
+
+// The training API's raw error messages are accurate but not fit for
+// display (blunt floats, or an internal "No product with item_id" string) —
+// reword the two known cases into the same friendly style as the rest of
+// the app. Anything else falls through to the API's own message.
+function friendlyErrorMessage(err) {
+  if (err.status === 404) {
+    return "This item is no longer available.";
+  }
+
+  const match = err.message.match(
+    /Balance ([\d.]+) is less than total price ([\d.]+)/
+  );
+  if (match) {
+    const [, balance, total] = match;
+    return (
+      `Insufficient balance: this order costs $${Number(total).toFixed(2)}, ` +
+      `but you only have $${Number(balance).toFixed(2)} left in your budget.`
     );
   }
+  return err.message;
 }

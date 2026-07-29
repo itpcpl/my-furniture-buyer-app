@@ -3,16 +3,12 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
-export default function BuyForm({ productId, stock }) {
+export default function BuyForm({ itemId }) {
   const router = useRouter();
   const [quantity, setQuantity] = useState(1);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [submitting, setSubmitting] = useState(false);
-
-  if (stock <= 0) {
-    return <p className="mt-3 text-xs text-zinc-400">Out of stock</p>;
-  }
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -23,7 +19,7 @@ export default function BuyForm({ productId, stock }) {
     const response = await fetch("/api/orders", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ productId, quantity }),
+      body: JSON.stringify({ itemId, quantity }),
     });
 
     const data = await response.json().catch(() => ({}));
@@ -44,7 +40,6 @@ export default function BuyForm({ productId, stock }) {
         <input
           type="number"
           min={1}
-          max={stock}
           value={quantity}
           onChange={(event) => setQuantity(Number(event.target.value))}
           className="w-16 rounded-md border border-zinc-300 px-2 py-1 text-sm"

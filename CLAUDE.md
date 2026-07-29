@@ -2,190 +2,238 @@
 
 ## What this is
 A Day 1 hackathon project: a web app for a furniture shop's buyers. A user logs in,
-browses a product catalogue, and places orders against a set budget (the app should
-prevent or warn when an order would exceed the remaining budget).
+browses a product catalogue, and places orders against a set balance (the app should
+prevent or warn when an order would exceed the remaining balance).
 
 ## Who's building it
 The user has no coding background. Claude Code is responsible for all implementation
 decisions and code. Explanations should be in plain English, and technical choices
 should favor simplicity and reliability over flexibility or scale.
 
+## Architecture: this app is a frontend over the Cognitivo training API
+There is **no local database** in this project. Product catalogue, user
+balances, and orders all live in an external hackathon-provided backend —
+the "Product Search / Order / Ledger API" at
+`https://day1.training.cognitivo.com.au` (docs at `/docs`, spec at
+`/openapi.json`). This app is Next.js pages/API routes calling that service
+via `lib/trainingApi.js`. An earlier version of this project had its own
+SQLite database (via Prisma) and imported the catalogue from a MongoDB
+source directly — that was replaced entirely when the organizers' own API
+became the intended integration point. The old approach is still in git
+history (see `git log`) if it's ever needed again.
+
+### The training API, in brief
+- **Auth**: no passwords. `POST /claim` exchanges a hackathon-registered
+  email for a `user_id` + `api_key` (idempotent — same email always returns
+  the same pair). Every other endpoint takes `X-Api-Key`.
+- **Catalogue** (`/catalogue/search-index`, `/catalogue/categories`,
+  `/catalogue/{item_id}/image`): public, no API key needed. Same underlying
+  IKEA dataset as the old Mongo import — `item_id`, `product_name`, `price`,
+  `category`, dimensions, `colours`, and an image endpoint that serves the
+  actual JPEG bytes directly (unlike Mongo's field, this one really is
+  usable as an `<img src>` URL, no base64 decoding needed).
+- **No stock/inventory concept at all** — orders are only checked against
+  balance, never quantity-on-hand.
+- **Balance** (`GET /users/{user_id}`): a `balance` field, derived by the API
+  from summing ledger entries — there's no separate "starting balance" field
+  to read back, unlike our old local model.
+- **Orders** (`POST /orders`, `GET /orders/{user_id}`): placing an order
+  *is* the payment — it debits the balance server-side and returns
+  `remaining_balance`. Over-budget attempts return **HTTP 402** with
+  `{"detail": "Balance X is less than total price Y"}`.
+
 ## Core features (Day 1 scope)
-- User login (username/password)
-- Product catalogue (browse a list of furniture items with price, image, stock)
-- Place an order (select products, quantities)
-- Budget tracking (each user/session has a budget; orders are checked against it)
-- Order history (see past orders)
+- Login via email (no password — see Auth above)
+- Product catalogue (browse a paginated list of furniture items with price, image)
+- Place an order (quantity per item, one product per order — see Placing an order)
+- Balance enforcement (an order that would exceed the remaining balance is rejected)
+- Order history (see past orders + total spent)
 
 ## Grading requirements (hackathon rubric)
-- **Domain entity model**: User (buyer, has a budget) — has many — Order (placed by
-  a user) — has many — OrderItem (quantity) — references — Product (name, price, stock).
-- **Web UI**: `/login`, `/catalogue`, `/orders` pages.
-- **User login**: custom email/password auth (see below).
-- **Database persistence**: Prisma + SQLite locally, hosted Postgres in production
-  (see Deployment below) — orders/users must survive restarts, so SQLite alone is
-  not enough once deployed (its file doesn't persist on most free hosts).
-- **Workflow/controller logic**: budget check enforced server-side in the
-  order-creation API route (not just hidden in the UI) — an order that would
-  exceed the user's remaining budget is rejected.
-- **Reports**: an "Orders" page showing order history and a running
-  total-spent-vs-budget summary.
-- **Accessible via the internet**: deployed to Vercel with a public URL (see
-  Deployment below).
+- **Domain entity model**: now mostly external — User (balance) and Order
+  (items, total) are the training API's models, not ours. See `/openapi.json`
+  for the authoritative shapes (`User`, `Product`, `OrderRecord`, `OrderResult`).
+- **Web UI**: `/login`, `/` (catalogue), `/orders` pages.
+- **User login**: email-only via `/claim` (see Auth above).
+- **Database persistence**: delegated to the training API — it's the one
+  persisting users/orders now, not a database this project runs. Worth
+  flagging: if the rubric specifically wants to see *this project's own*
+  database work, this architecture change trades that away in exchange for
+  matching the organizer-provided integration. The Mongo+Prisma version that
+  did have its own DB is preserved in git history.
+- **Workflow/controller logic**: balance check enforced by the training API
+  itself (402 on overdraft); `app/api/orders/route.js` reformats that into a
+  clear message rather than re-implementing the check locally.
+- **Reports**: `/orders` — order history + total spent (see below).
+- **Accessible via the internet**: still needs deploying (see Status) — the
+  training API itself is already internet-hosted, so once this Next.js app
+  is deployed, both halves are reachable.
 
 ## Tech stack
-- **Next.js** (React, App Router) — single framework for both the pages and the
-  server-side logic (API routes), so there's only one project to run.
-- **Tailwind CSS** — utility-based styling, fast to build a clean-looking UI.
-- **Prisma 6** (pinned — see note below) — ORM used to define the data model
-  (User, Product, Order, OrderItem) and query the database safely.
-- **Custom auth** — email/password login, passwords hashed with bcryptjs, session
-  kept via an HMAC-signed httpOnly cookie (`lib/session.js`). No third-party auth
-  service (unnecessary for this scope).
-
-**Why Prisma is pinned to v6, not the latest v7**: v7 requires an explicit
-database "driver adapter" even for SQLite, defaults its generated client to
-TypeScript-only output, and moved config into a new `prisma.config.ts` file.
-That's a lot of extra moving parts for no benefit here. v6 works the classic,
-widely-documented way — `new PrismaClient()`, config lives in `schema.prisma`
-and `.env` — which is more reliable for a project without a coding-background
-owner. Don't upgrade to v7 without a real reason.
-
-## Database & deployment
-- **Local development**: SQLite (a single file, zero setup) via Prisma.
-- **Deployed/public version**: hosted Postgres (Neon free tier) via Prisma — needed
-  because most free hosting resets its filesystem on deploy, which would wipe a
-  SQLite file. Switching from SQLite to Postgres is a small Prisma config change,
-  not a rewrite.
-- **Hosting**: Vercel (free tier), giving a public `https://...vercel.app` URL so
-  the app is reachable from another network, per the rubric.
+- **Next.js** (React, App Router) — pages + API routes in one project.
+- **Tailwind CSS** — utility-based styling.
+- **No ORM, no database driver** — `lib/trainingApi.js` is a thin `fetch()`
+  wrapper around the training API. This is a big simplification versus the
+  Prisma/SQLite/MongoDB setup from earlier in the project.
+- **Custom auth** — email → `/claim` → `user_id`/`api_key`, kept in an
+  HMAC-signed httpOnly cookie (`lib/session.js`). No passwords to hash
+  anymore, so `bcryptjs` was removed.
 
 ## Folder structure (as built)
 ```
 my-furniture-buyer-app/
 ├── CLAUDE.md / README.md / REQUIREMENTS.md / architecture.md
-├── prisma/
-│   ├── schema.prisma        # data model: User, Product, Order, OrderItem
-│   ├── seed.js              # demo user only (products come from the import script)
-│   ├── dev.db                # the actual SQLite database file (gitignored)
-│   └── migrations/
-├── scripts/
-│   └── import-catalog.js    # loads the real catalogue from MongoDB into Product
 ├── app/
 │   ├── layout.js             # root layout, renders <Nav />
-│   ├── page.js                # home page — product catalogue (paginated) + buy forms
-│   ├── login/page.js          # login form
-│   ├── api/auth/login/route.js
+│   ├── page.js                # home page — catalogue (paginated) + buy forms
+│   ├── login/page.js          # email-only login form
+│   ├── orders/page.js         # order history + total spent
+│   ├── chat/page.js            # shopping assistant chat UI (login-gated)
+│   ├── api/auth/login/route.js  # calls /claim, creates the session
 │   ├── api/auth/logout/route.js
-│   ├── api/orders/route.js    # place an order — budget + stock enforced server-side
-│   └── generated/prisma/      # generated Prisma Client (gitignored, regenerate with `npx prisma generate`)
+│   ├── api/orders/route.js    # calls training API POST /orders, formats errors
+│   └── api/chat/route.js      # Claude tool-use loop — search_catalogue + place_order
 ├── components/
-│   ├── Nav.js                 # top nav bar — logged-in state + remaining budget
+│   ├── Nav.js                 # top nav bar — logged-in state + balance
 │   ├── BuyForm.js              # per-product quantity + "Buy" control (client component)
+│   ├── ChatClient.js           # chat message list + input (client component)
 │   └── LogoutButton.js
 └── lib/
-    ├── db.js                  # Prisma Client singleton
-    ├── auth.js                # password hashing + getCurrentUser()
-    ├── session.js             # signed-cookie session (create/get/destroy)
-    └── budget.js               # getSpentTotal() / getRemainingBudget() from past orders
+    ├── trainingApi.js         # the ONLY place that talks to the external API
+    ├── anthropic.js            # Anthropic SDK client + CHAT_MODEL constant
+    ├── auth.js                # getCurrentUser() — session + GET /users/{id}
+    └── session.js             # signed-cookie session (create/get/destroy)
 ```
 
-## Product catalogue
-Real data — 762 furniture items imported from a MongoDB source (`catalog`
-collection) via `npm run import:catalog` (`scripts/import-catalog.js`). Not
-placeholder data anymore. Notes:
-- The source has no `description` or `stock` field, so the import derives a
-  short description from category/colour/dimensions, and a stable placeholder
-  stock count (3-30) from a hash of the item id — real stock data, if it ever
-  arrives, should replace that hash logic.
-- Images are stored as `data:` URIs (base64) directly in `Product.imageUrl`,
-  copied straight from the source's `image_url` field (misleadingly named —
-  it's raw base64 image bytes, not a URL).
-- The import is safe to re-run: it refuses to run if any `Order` rows exist
-  (would orphan order history), otherwise it replaces all products, matching
-  on `Product.sourceId` = the source's `item_id`.
-- `MONGODB_URI` lives in `.env` (gitignored, never hardcode it in code).
-
 ## Placing an order
-Each product card has an inline quantity + "Buy" control (`components/BuyForm.js`)
-that immediately places a one-product order — there's no multi-item cart. This
-was a deliberate simplification for Day 1 scope; the data model (Order has many
-OrderItems) already supports multi-item orders if a cart is added later.
+Each product card has a quantity + "Buy" control (`components/BuyForm.js`)
+that immediately places a one-product order via `POST /api/orders` →
+`lib/trainingApi.js`'s `placeOrder()` → the training API's `POST /orders`.
+There's no multi-item cart and no local stock check (the training API has no
+stock concept at all).
 
-`POST /api/orders` (`app/api/orders/route.js`) does the real work, inside a
-single Prisma `$transaction` so two rapid clicks can't both slip past the
-limit:
-1. Re-checks the product's live stock — rejects if the quantity requested
-   exceeds it ("Only N left in stock." / "That item is out of stock.").
-2. Re-computes the user's **remaining** budget from their actual past orders
-   (`lib/budget.js`), not a cached value — rejects if this order's cost would
-   exceed it, with a message like *"This order costs $X, but you only have $Y
-   left in your budget."*
-3. Only then creates the `Order` + `OrderItem` and decrements stock.
+`app/api/orders/route.js` catches the training API's 402 response and
+rewords its blunt `"Balance X is less than total price Y"` message into
+*"This order costs $X, but you only have $Y left in your budget."* — same
+user-facing wording as before the architecture change.
 
-The nav bar (`components/Nav.js`) shows remaining budget vs. starting budget
-("$X left of $Y"), not just the starting number, so the enforcement is visible.
+## Shopping assistant chat (`/chat`)
+A real LLM agent — **Azure OpenAI, `gpt-5-mini` deployment** (`openai` npm
+package's `AzureOpenAI` client) — not a scripted bot. Login-gated.
+`app/api/chat/route.js` runs a manual tool-use loop (OpenAI-style function
+calling: `tool_calls` / `role: "tool"` messages, not Anthropic's `tool_use`
+blocks) with two tools:
 
-Browser-tested end to end (Playwright): a normal purchase succeeds and updates
-the remaining balance; an over-budget purchase is rejected with the message
-above and no state changes (nav balance, stock, and order count all unchanged).
+- **`search_catalogue`** — wraps `lib/trainingApi.js`'s `searchCatalogue()`,
+  filters by keyword client-side (the training API only supports category
+  filtering, not free-text search), and returns a small trimmed list
+  (`item_id`, name, price, category — no images) so tool results stay cheap.
+- **`place_order`** — calls the same `placeOrder()` used by the Buy button.
+  The system prompt instructs the model to state price/quantity and get
+  clear agreement before calling it, since it's real money.
+
+**Provider history**: this was originally built on Claude (`@anthropic-ai/sdk`,
+`claude-opus-5`) — see git history if that's ever wanted back — then switched
+to Azure OpenAI when the user provided Azure credentials specifically for
+this feature. `lib/azureOpenAI.js` is the only place that constructs the
+client; `CHAT_DEPLOYMENT` there is read from `AZURE_OPENAI_DEPLOYMENT`.
+GPT-5 is a reasoning-family model: the route uses `max_completion_tokens`,
+not the deprecated (and o-series/gpt-5-incompatible) `max_tokens`, and
+doesn't set `temperature`. It also sets `reasoning_effort: "low"` — this
+task (call a tool, format a short list) doesn't need deep deliberation, and
+low effort measurably cuts reasoning-token spend on simple turns (a plain
+"say hello" request: 64 reasoning tokens at default effort vs 0 at low).
+
+**Gotcha hit while tuning this down**: reasoning tokens count against
+`max_completion_tokens` — they're not separate. A first pass at capping
+`max_completion_tokens: 500` caused the reply to come back *empty* after a
+tool call, because the turn that parses the tool result (a ~25-item JSON
+array) still spends real reasoning tokens even at `"low"` effort — in
+testing, all 500 went to reasoning, none were left for the visible reply
+(`finish_reason: "length"`, `reasoning_tokens: 500`). Raised to `1500`,
+which leaves headroom for that plus a short reply (typically ~350 tokens
+total in practice). If tightening the cap further, verify against a real
+multi-item search first — a low cap fails silently as an empty message, not
+an error.
+
+**Requires four `AZURE_OPENAI_*` vars in `.env`** (endpoint, api version,
+deployment, api key). Every other page works without them — only `/chat`
+is affected, and it fails with a clear "not configured" message rather than
+crashing if `AZURE_OPENAI_API_KEY` is missing.
+
+**Conversation state is stateless server-side**: the client
+(`components/ChatClient.js`) holds the full raw message history (assistant
+messages with `tool_calls`, and `role: "tool"` results) and resends it on
+every turn — same pattern as the rest of this app (no server-side session
+beyond the login cookie). The system prompt is prepended server-side on
+every request and stripped back out before the history is returned to the
+client, so it's never duplicated.
+
+Browser-tested end to end with the real Azure key: catalogue search returns
+real results via a real tool call; a purchase flow correctly asks for
+confirmation before calling `place_order`, then places a real order (order
+ID + balance confirmed against the training API directly: $5802.00 →
+$5792.00 for a $10 item). One bug found and fixed in testing: the nav
+balance didn't update after a chat-driven purchase because `ChatClient`
+never called `router.refresh()` — added, matching `BuyForm`'s pattern.
 
 ## Order history / reports
-`/orders` (`app/orders/page.js`) — a logged-in user's own past orders, newest
-first, each with its line items and per-order total, plus a summary strip
-(starting budget / total spent / remaining) computed from the same orders.
-Visiting `/orders` while logged out redirects to `/login`. Linked from the nav
-bar as "My Orders". This is the "Generate some reports" rubric item.
-
-Browser-tested: unauthenticated redirect works; empty state shows correctly
-before any orders exist; after placing two real orders (via the Buy form),
-the page showed the correct per-item and per-order math and the correct
-running total.
+`/orders` (`app/orders/page.js`) shows a logged-in user's past orders
+(from `GET /orders/{user_id}`), newest first, with line items and a summary
+of current balance + total spent. There's no separate "starting balance" to
+show anymore since the training API only exposes the current (ledger-derived)
+balance — showing "starting vs. remaining" the way the old local version did
+would require assuming the balance only ever decreases via orders here, which
+isn't guaranteed (e.g. the API's chess-bonus feature can add to it).
 
 ## Status
-All six functional requirements from REQUIREMENTS.md are now built: login,
-catalogue (real data), placing an order, budget/stock enforcement, order
-history/reports, and — once deployed (see Database & deployment above) —
-internet accessibility. Nothing is a placeholder anymore except the derived
-stock numbers noted under "Product catalogue" above.
+Rearchitected to run entirely against the Cognitivo training API — no local
+database. Login, catalogue browsing (real data, paginated, real images),
+placing orders, balance enforcement, and order history are all built and
+browser-tested against the real API.
 
-Not yet done: actually deploying it (Vercel + hosted Postgres, per the plan
-above) — everything so far has only run locally.
+Not yet done: deploying the app so it's reachable over the internet.
 
 ## Running the app
 ```
 npm run dev
 ```
-Then open **http://localhost:3000** in a browser. Log in at `/login` with the
-demo account: `buyer@example.com` / `password123`.
+Then open **http://localhost:3000** in a browser and log in with any email —
+if it's a fresh email, `/claim` mints a new training account; alex@itpc.com.au
+is already claimed (`user_id: cognitivo052`).
 
-To reset/reseed the database: `npx prisma migrate reset` (drops and recreates
-it, reruns `prisma/seed.js` for the demo user), then `npm run import:catalog`
-to reload the product catalogue.
+**Testing carefully matters here**: unlike the old local SQLite setup, there's
+no "reset the database" escape hatch anymore — every test purchase spends
+real balance from a real, shared hackathon ledger, permanently (no local undo
+script exists for this). Don't place test orders more than needed to confirm
+something works, and prefer small/cheap items when a test purchase is
+genuinely needed.
 
 ## Gotchas hit while building this (read before debugging similar issues)
-- **Machine-specific**: on this Windows machine, newly-installed Node.js
-  doesn't show up in `PATH` for new PowerShell sessions until a reboot/re-login.
-  If `npm`/`npx`/`node` aren't found, prefix the command with:
-  `$env:Path = "C:\Program Files\nodejs;$env:Path"`
-- **The SQLite file lives at `prisma/dev.db`, not the project root.** Classic
-  Prisma (no `prisma.config.ts`) resolves a relative `DATABASE_URL` (e.g.
-  `file:./dev.db`) relative to `schema.prisma`'s folder, not the current
-  working directory. A stray root-level `dev.db` from an earlier experiment
-  caused a lot of confusion here — if `prisma migrate dev` ever reports
-  "drift" that makes no sense, check for a stray db file in the wrong
-  location before assuming the schema itself is broken.
-- **Background dev servers can outlive `TaskStop`.** Stopping the wrapper
-  shell doesn't always kill the actual `next dev` / Turbopack child
-  processes on Windows — they can keep a lock on `prisma/dev.db`. If Prisma
-  commands behave inexplicably, check `Get-CimInstance Win32_Process -Filter
-  "Name = 'node.exe'"` for leftover processes tied to this project and kill
-  them before retrying.
-- **`mongodb+srv://` DNS SRV lookups time out from Node in this sandbox**,
-  even though the OS resolver can do the lookup fine. Worked around by
-  resolving the SRV/TXT records manually (`Resolve-DnsName -Type SRV` /
-  `-Type TXT`) and building the equivalent direct `mongodb://` connection
-  string with explicit hosts — see the comment above `MONGODB_URI` in `.env`.
+- **Machine-specific**: on this Windows machine, newly-installed Node.js (and
+  Git) don't show up in `PATH` for new PowerShell sessions until a
+  reboot/re-login. If `npm`/`npx`/`node`/`git` aren't found, prefix the
+  command, e.g.: `$env:Path = "C:\Program Files\nodejs;$env:Path"`
+- **Background dev servers routinely outlive `TaskStop`.** Stopping the
+  wrapper shell doesn't reliably kill the actual `next dev` / Turbopack
+  child processes on Windows — they keep running and can squat on port 3000
+  (Next.js will then silently start on 3001 instead, or refuse to start).
+  Before starting a fresh dev server, check
+  `Get-CimInstance Win32_Process -Filter "Name = 'node.exe'"` for leftover
+  processes tied to this project and kill them first. This has bitten every
+  single session of work on this project so far.
+- **The training API's catalogue fetch is slow (~3-4s) without caching** —
+  it returns ~760 items every call, and there's no server-side pagination
+  metadata, so the home page fetches the whole lightweight list and slices
+  it in memory. `lib/trainingApi.js`'s `searchCatalogue()`/`getCategories()`
+  use `next: { revalidate: 60 }` to cache that for a minute; `getUser()`/
+  `getUserOrders()`/`placeOrder()` explicitly use `cache: "no-store"` since
+  balance must always be fresh. Don't cache anything balance/order-related.
+- **`mongodb+srv://` DNS SRV lookups time out from Node in this sandbox**
+  (a leftover note from the earlier Mongo-based version, kept in case a
+  future integration needs raw MongoDB again) — the OS resolver can do the
+  lookup fine, Node's can't. Resolve manually via `Resolve-DnsName -Type SRV`
+  / `-Type TXT` and build a direct `mongodb://` connection string instead.
 
 ## Conventions
 - Keep things simple: this is a one-day build, avoid premature abstraction or

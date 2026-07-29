@@ -1,6 +1,6 @@
 import Link from "next/link";
-import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
+import { searchCatalogue, productImageUrl } from "@/lib/trainingApi";
 import BuyForm from "@/components/BuyForm";
 
 const PAGE_SIZE = 24;
@@ -10,15 +10,20 @@ export default async function HomePage({ searchParams }) {
   const requestedPage = Math.max(1, Number(params?.page) || 1);
 
   const user = await getCurrentUser();
-  const totalProducts = await db.product.count();
+
+  // The catalogue endpoint has no pagination metadata, so we fetch the
+  // (lightweight, image-free) full list once and paginate in-memory.
+  const allProducts = await searchCatalogue({ limit: 1000 });
+  allProducts.sort((a, b) => a.product_name.localeCompare(b.product_name));
+
+  const totalProducts = allProducts.length;
   const totalPages = Math.max(1, Math.ceil(totalProducts / PAGE_SIZE));
   const currentPage = Math.min(requestedPage, totalPages);
 
-  const products = await db.product.findMany({
-    orderBy: { name: "asc" },
-    skip: (currentPage - 1) * PAGE_SIZE,
-    take: PAGE_SIZE,
-  });
+  const products = allProducts.slice(
+    (currentPage - 1) * PAGE_SIZE,
+    currentPage * PAGE_SIZE
+  );
 
   return (
     <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-10">
@@ -32,29 +37,32 @@ export default async function HomePage({ searchParams }) {
       <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
         {products.map((product) => (
           <div
-            key={product.id}
+            key={product.item_id}
             className="flex flex-col overflow-hidden rounded-lg border border-zinc-200 bg-white"
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src={product.imageUrl}
-              alt={product.name}
+              src={productImageUrl(product.item_id)}
+              alt={product.product_name}
               className="h-40 w-full object-cover"
+              loading="lazy"
             />
             <div className="flex flex-1 flex-col gap-2 p-4">
-              <h2 className="font-medium text-zinc-900">{product.name}</h2>
-              <p className="text-sm text-zinc-500">{product.description}</p>
-              <div className="mt-auto flex items-center justify-between pt-2">
+              <h2 className="font-medium text-zinc-900">
+                {product.product_name}
+              </h2>
+              <p className="text-sm text-zinc-500">
+                {product.category}
+                {product.colours?.length ? ` · ${product.colours.join(", ")}` : ""}
+              </p>
+              <div className="mt-auto pt-2">
                 <span className="font-semibold text-zinc-900">
                   ${product.price.toFixed(2)}
-                </span>
-                <span className="text-xs text-zinc-500">
-                  {product.stock} in stock
                 </span>
               </div>
 
               {user ? (
-                <BuyForm productId={product.id} stock={product.stock} />
+                <BuyForm itemId={product.item_id} />
               ) : (
                 <Link
                   href="/login"
