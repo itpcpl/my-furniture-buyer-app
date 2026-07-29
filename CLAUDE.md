@@ -122,15 +122,100 @@ A real LLM agent — **Azure OpenAI, `gpt-5-mini` deployment** (`openai` npm
 package's `AzureOpenAI` client) — not a scripted bot. Login-gated.
 `app/api/chat/route.js` runs a manual tool-use loop (OpenAI-style function
 calling: `tool_calls` / `role: "tool"` messages, not Anthropic's `tool_use`
-blocks) with two tools:
+blocks), one tool per training-API action:
 
-- **`search_catalogue`** — wraps `lib/trainingApi.js`'s `searchCatalogue()`,
-  filters by keyword client-side (the training API only supports category
-  filtering, not free-text search), and returns a small trimmed list
-  (`item_id`, name, price, category — no images) so tool results stay cheap.
+- **`search_catalogue`** — wraps `searchCatalogue()`, filters by keyword
+  client-side (the training API only supports exact category filtering, not
+  free-text search), returns a small trimmed list (`item_id`, name, price,
+  category, colours — no images).
+- **`get_product`** — wraps the new `getProduct()` (`GET /catalogue/{item_id}`),
+  for full detail on one already-known item. Strips the base64 image before
+  returning to the model — no reason to burn tokens on that.
+- **`check_balance`** — calls `getUser()` (same call `lib/auth.js` already
+  makes) to report the user's live balance.
 - **`place_order`** — calls the same `placeOrder()` used by the Buy button.
   The system prompt instructs the model to state price/quantity and get
   clear agreement before calling it, since it's real money.
+
+**Confirm-before-buy is prompt-enforced, not code-enforced — deliberately
+stress-tested against the case that would break a weaker prompt.** The risk:
+a single message that already *sounds* like a purchase order (e.g. "buy me
+the cheapest white chair") could let the model search and call `place_order`
+in one uninterrupted tool loop, never truly pausing for a separate
+confirming message from the user. Tested exactly that phrasing — the model
+still stopped after searching, stated the item/price, and asked "Proceed to
+buy?"; balance confirmed unchanged before and after. If this behavior ever
+regresses (e.g. after a model/prompt change), that one-shot-buy phrasing is
+the first thing to retest, not the ordinary "yes, buy it" follow-up flow
+(already covered separately, with a real purchase, above).
+
+**Order-failure errors are code-formatted, not left to the model to
+interpret.** `describeOrderError(err, quantity)` in `lib/trainingApi.js` turns
+a raw `TrainingApiError` from `placeOrder()` into `{ reason, message, ... }`
+with a plain-language message and a concrete next step baked in — used by
+both the Buy button (`app/api/orders/route.js`) and the chat agent's
+`place_order`/`get_product` tools (`app/api/chat/route.js`), so the two
+surfaces stay consistent and neither has to parse API error text itself:
+- **404 (item doesn't exist)** → "This item is no longer available. Try
+  searching the catalogue again for a similar product." — always includes
+  the suggestion, not dependent on the model choosing to add one.
+- **402 (insufficient balance)** → parses the balance/total out of the raw
+  message and *computes* `maxQuantity = floor(balance / unitPrice)` in code,
+  e.g. "...but you only have $5,792.00 left in your budget. You could afford
+  up to 14 instead." Doing this arithmetic in code (not leaving it to the
+  model) matters: in one test run the model *did* correctly compute 14 from
+  the raw numbers on its own, but that's not something to rely on turn after
+  turn — code guarantees it.
+The system prompt tells the model to relay `place_order`'s `message` field
+rather than composing its own explanation of the raw error.
+
+Browser-tested (Playwright) against real API failures, both paths:
+- Insufficient balance (999,999 units of a $398 item against a ~$5,792
+  balance): agent replied with the exact computed "afford up to 14 instead"
+  message, then on confirmation placed a real order for 14 units ($5,572
+  charged, $220 remaining) — verified via the actual order ID and balance
+  change, not just the chat reply.
+- Item-not-found (fabricated `item_id`, both via `get_product` and
+  `place_order`): agent replied "That item is no longer available. Would
+  you like me to search the catalogue for similar products?" — no raw API
+  string leaked through either tool path.
+
+**Tool description honesty notes** (each is written into the tool's
+`description` so the *model* knows the limitation, not just a human reading
+the code):
+- `search_catalogue`'s category filter is **exact-match only** — no
+  substring/partial match (`"Chair"` ≠ `"Chairs"`), and a wrong/misspelled
+  category returns `200 []`, not an error, so a naive agent could conclude
+  "we don't sell that" when it just phrased the category wrong. Mitigated by
+  embedding the full, verified 17-category list (`VALID_CATEGORIES` in the
+  route file) directly in the tool description, so the model has the exact
+  strings up front instead of guessing — confirmed in testing: asking for
+  the "Sofa" category (not a real category name) still returned real sofa
+  results, because the model matched it against the embedded list itself.
+- `get_product` only works with an exact, already-known `item_id` — no
+  fuzzy/nearest-match fallback, so the tool description tells the model to
+  never guess one.
+- `check_balance` returns a single live number only — no transaction
+  history, no separate "starting budget" (there isn't one — see the
+  ledger-derived balance note earlier in this file).
+- `place_order` is honest that there's no stock/inventory concept at all and
+  **no cancel/refund action** once an order succeeds — it's a one-way door.
+
+**The agent does query-side reasoning the API can't do — "cheap", a colour,
+etc.** The system prompt states this as an explicit general rule (not just
+a per-tool note): the catalogue can only filter by exact category, so for
+anything else (price range, colour, "cheap", style) the model must fetch a
+broad-enough real result set and apply that judgement itself over the raw
+`price`/`colours` fields, rather than expecting a filter parameter to exist
+for it. This only works because `search_catalogue`'s results actually
+*contain* `colours` — an earlier version stripped that field, which would
+have made colour reasoning impossible no matter how the prompt was worded
+(no data to reason over). Browser-tested and verified against ground truth
+(not just plausible-looking output): asked "do you have any white chairs?"
+and independently checked every one of the ~11 returned item_ids directly
+against the training API — all genuinely include "white" in their `colours`
+array. Also asked "what's the cheapest sofa?" — correctly excluded a
+cheaper ($220) "cover for corner sofa-bed" as not actually being a sofa.
 
 **Provider history**: this was originally built on Claude (`@anthropic-ai/sdk`,
 `claude-opus-5`) — see git history if that's ever wanted back — then switched
